@@ -19,16 +19,14 @@ output:
 ---
 
 ```{r setup, warning = FALSE, message=FALSE}
-# rEDM package on CRAN "Archived on 2020-01-16 as check issues were not corrected in time."
-# Temporary workaround:
-install.packages("devtools")
+# The code is based on rEDM package version "1.15.4", which is the newest version on CRAN by 05/10/2025
+# install.packages("devtools")
 library(devtools)
 # Requires R compiler tools. 
 # Linux: https://thecoatlessprofessor.com/programming/cpp/installing-rtools-for-compiled-code-via-rcpp/
 # Mac OS: https://thecoatlessprofessor.com/programming/cpp/r-compiler-tools-for-rcpp-on-macos/ / https://github.com/rmacoslib/r-macos-rtools/releases. 
 # Windows: https://thecoatlessprofessor.com/programming/cpp/installing-rtools-for-compiled-code-via-rcpp/
 
-install_url('https://cran.r-project.org/src/contrib/Archive/rEDM/rEDM_0.7.3.tar.gz')
 library(rEDM)
 library(dplyr)
 library(zoo)
@@ -40,7 +38,7 @@ library(foreach)
 
 # Correlation vs Causality analysis
 
-Tutorial from the [rEMD package](https://cran.r-project.org/web/packages/rEDM/vignettes/rEDM-tutorial.html).
+Tutorial from the [rEMD package](https://cran.r-project.org/web/packages/rEDM/vignettes/rEDM-tutorial.pdf).
 
 We need a dataset with at least these columns:
 
@@ -58,29 +56,79 @@ The first step is to perform a simple analysis to see which is the optimum value
 values).
 
 ```{r}
-embedding_dimension <- function(participant_id, ts, maxE) {
+embedding_dimension <- function(participant_id, participant_data, var1, var2, maxE = 15) {
     # browser()
-    cutoff <- floor(nrow(ts) * 0.7)
+    cutoff <- floor(nrow(participant_data) * 0.7)
     lib <- c(1, cutoff)
-    pred <- c(cutoff + 1, nrow(ts))
-    simplex_output1 <- simplex(ts[, 1], lib, pred, E = 1:maxE)
-    simplex_output2 <- simplex(ts[, 2], lib, pred, E = 1:maxE)
-    par(mar = c(4, 4, 1, 1), mgp = c(2.5, 1, 0))  # set up margins for plotting
-    
-    simplex_output1[, 6:6][is.na(simplex_output1[, 6:6])] = 0
-    simplex_output2[, 6:6][is.na(simplex_output2[, 6:6])] = 0
+    pred <- c(cutoff + 1, nrow(participant_data))
+    lib = paste(lib, collapse = " ")   # eg, "first_item last_item"
+    pred = paste(pred, collapse = " ")
+
+    # The outputs of the following two functions already include plots for "Forecast Skill (rho) vs. Embedding Dimension (E)"
+    simplex_output1 <- EmbedDimension(dataFrame = participant_data, columns = var1, target = var1, lib = lib, pred = pred, maxE = maxE, showPlot = TRUE)
+    simplex_output2 <- EmbedDimension(dataFrame = participant_data, columns = var2, target = var2, lib = lib, pred = pred, maxE = maxE, showPlot = TRUE)
     
     if (!is.na(sum(simplex_output1$rho)) & !is.na(sum(simplex_output2$rho))) {
-        plot(simplex_output1$E, simplex_output1$rho, type = "l", xlab = "Embedding Dimension (E)", 
-            ylab = "Forecast Skill (rho)", main = paste("P", participant_id, 
-                "-", colnames(ts)[1], sep = " "))
-        plot(simplex_output2$E, simplex_output2$rho, type = "l", xlab = "Embedding Dimension (E)", 
-            ylab = "Forecast Skill (rho)", main = paste("P", participant_id, 
-                "-", colnames(ts)[2], sep = " "))
-        return(c(which.max(simplex_output1$rho), which.max(simplex_output2$rho)))
+      # we return the optimum value of E for which rho is maximised
+      return(c(simplex_output1$E[which.max(simplex_output1$rho)], simplex_output2$E[which.max(simplex_output2$rho)]))
     } else return(NA)
 }
+
 ```
+
+```{r}
+# Test Example
+d <- read.csv("example_data.csv", header = T)
+
+# Consider participant 3
+participant_id <- unique(d$device_id)[3]
+participant_data <- d[d$device_id==participant_id,]
+
+# Suppose we are interested in "hour <-> battery_level"
+var1 <- "hour"
+var2 <- "battery_level"
+
+# Because there may be missing observations, make sure we add those
+# rows and set them to NA. This will make the time series complete (e.g.
+# 24 hourly entries per day)
+fillgaps <- TRUE
+if (fillgaps) {
+    hours <- data.frame(hour = 0:23)
+    tmp <- participant_data %>% distinct(date)
+    all_combinations <- expand.grid(hour = 0:23, date = tmp$date)
+    r <- full_join(all_combinations, participant_data, by = c("date", 
+      "hour"))
+    participant_data <- r
+}
+participant_data <- participant_data %>% select(!!rlang::sym(var1), 
+    !!rlang::sym(var2))
+
+# Calculate lag data instead of keeping the raw data
+lagdata <- TRUE
+if (lagdata) {
+    names <- colnames(participant_data)
+    participant_data <- data.frame(diff(participant_data[,1]), diff(participant_data[,2]))
+    colnames(participant_data) <- names 
+}
+
+# Convert NAs to 0
+participant_data[1][is.na(participant_data[1])] <- 0
+participant_data[2][is.na(participant_data[2])] <- 0
+
+# Ignore participants with empty data or little data
+if (nrow(participant_data) < 10) {
+    print(paste("Skipping participant", id, "due to limited data."))
+}
+
+# add (a vector of successive increasing integers as) the time vector as first col, which is required for rEDM
+participant_data <- cbind(1:nrow(participant_data), participant_data)
+colnames(participant_data)[1] = "Time"
+
+# Step 1: Find the optimum E: Embedding dimensions
+theE <- embedding_dimension(participant_id, participant_data, var1, var2)
+theE
+```
+
 
 ***
 
@@ -88,28 +136,30 @@ embedding_dimension <- function(participant_id, ts, maxE) {
 This step ensures that the data is nonlinear rather than auto-correlated. If in the produced graphs, the forecast ability is  greatest when theta == 0, then this means the data is autocorrelated. If the prediction is greatest when theta > 0, then the data is non-linear. We should discard participants whose data is auto-correlated.
 
 ```{r cache=TRUE}
-test_for_nonlinearity <- function(participant_id, ts, theE) {
+test_for_nonlinearity <- function(participant_id, participant_data, var1, var2, theE) {
     # browser()
     
-    cutoff <- floor(nrow(ts) * 0.7)
+    cutoff <- floor(nrow(participant_data) * 0.7)
     lib <- c(1, cutoff)
-    pred <- c(cutoff + 1, nrow(ts))
-    smap_output1 <- s_map(ts[, 1], lib, pred, E = theE[1])
-    smap_output2 <- s_map(ts[, 2], lib, pred, E = theE[2])
-    par(mar = c(4, 4, 1, 1), mgp = c(2.5, 1, 0))
+    pred <- c(cutoff + 1, nrow(participant_data))
+    lib = paste(lib, collapse = " ")
+    pred = paste(pred, collapse = " ")
     
-    tryCatch({
-        plot(smap_output1$theta, smap_output1$rho, type = "l", xlab = "Nonlinearity (theta)", 
-            ylab = "Forecast Skill (rho)", main = paste("P", participant_id, 
-                "-", colnames(ts)[1], sep = " "))
-        plot(smap_output2$theta, smap_output2$rho, type = "l", xlab = "Nonlinearity (theta)", 
-            ylab = "Forecast Skill (rho)", main = paste("P", participant_id, 
-                "-", colnames(ts)[2], sep = " "))
-    }, error = function(e) NA)
+    # The outputs of the following two functions already include plots for "Forecast Skill (rho) vs. Nonlinearity (theta)"
+    smap_output1 <- PredictNonlinear(dataFrame = participant_data, columns = var1, target = var1, lib = lib, pred = pred, E = theE[1])
+    smap_output2 <- PredictNonlinear(dataFrame = participant_data, columns = var2, target = var2, lib = lib, pred = pred, E = theE[2])
     
     # we return the value of theta for which rho is maximised
-    return(c(smap_output1$theta[which.max(smap_output1$rho)], smap_output2$theta[which.max(smap_output2$rho)]))
+    return(c(smap_output1$Theta[which.max(smap_output1$rho)], smap_output2$Theta[which.max(smap_output2$rho)]))
 }
+
+```
+
+```{r}
+# Test Example
+# Step 2: Test for nonlinearity
+theta <- test_for_nonlinearity(participant_id, participant_data, var1, var2, theE)
+theta
 ```
 
 ***
@@ -119,29 +169,26 @@ test_for_nonlinearity <- function(participant_id, ts, theE) {
 In the previous step we find the optimum E. Next, we perform the CCM analysis using that E. 
 
 ```{r cache=TRUE}
-run_ccm <- function(participant_id, ts, theE, var1, var2) {
+run_ccm <- function(participant_id, participant_data, var1, var2, theE) {
     #print(participant_id)
     #browser()
     
     # Define the sequence of window sizes that we consider
-    # sizes <- seq(floor(nrow(ts) * 0.1), nrow(ts), by = floor(nrow(ts)/10))
+    # sizes <- seq(floor(nrow(participant_data) * 0.1), nrow(participant_data), by = floor(nrow(participant_data)/10))
     # sizes <- seq(10, 100, by = 10)
     # Consider 8-hour windows as library sizes
-    sizes <- seq(1, 4*18, by = 1)
+    # sizes <- seq(1, 4*18, by = 1)
     
-    v1_xmap_v2 <- ccm(ts, E = theE[1], lib_column = var1, target_column = var2, 
-        lib_sizes = sizes, num_samples = 100, random_libs = TRUE, replace = TRUE, 
-        silent = TRUE)
-    v2_xmap_v1 <- ccm(ts, E = theE[2], lib_column = var2, target_column = var1, 
-        lib_sizes = sizes, num_samples = 100, random_libs = TRUE, replace = TRUE, 
-        silent = TRUE)
-    
-    v1_xmap_v2_means <- ccm_means(v1_xmap_v2)
-    v2_xmap_v1_means <- ccm_means(v2_xmap_v1)
+    v1_xmap_v2 <- CCM(dataFrame = participant_data, E = theE[1], columns = var1, target = var2, 
+                      libSizes = paste(max(3, theE[1]+1), nrow(participant_data)-(theE[1]-1), floor(nrow(participant_data)/10), collapse = " "), # ie, libSizes = seq(min_possible, max_possible, by = floor(nrow(participant_data)/10)) 
+                      sample = 100)
+    v2_xmap_v1 <- CCM(dataFrame = participant_data, E = theE[2], columns = var2, target = var1, 
+                      libSizes = paste(max(3, theE[2]+1), nrow(participant_data)-(theE[2]-1), floor(nrow(participant_data)/10), collapse = " "), 
+                      sample = 100)
     
     par(mar = c(4, 4, 1, 1), mgp = c(2.5, 1, 0))  # set up margins for plotting
-    y1 <- v1_xmap_v2_means$rho
-    y2 <- v2_xmap_v1_means$rho
+    y1 <- v1_xmap_v2[,2]
+    y2 <- v2_xmap_v1[,2]
     
     # Ocassionally the y values are NaN or NA (result of missing data?)
     # Replace those with 0 (happens rarely, but crashes the code)
@@ -151,20 +198,20 @@ run_ccm <- function(participant_id, ts, theE, var1, var2) {
     y2[is.na(y2)] = 0
     
     # Calculation of the Asymptotes
-    temp <- sortedXyData(v1_xmap_v2_means$lib_size, y1, tempdf)
+    temp <- sortedXyData(v1_xmap_v2$LibSize, y1, tempdf)
     asymp1 <- stats::NLSstRtAsymptote(temp)
-    temp <- sortedXyData(v2_xmap_v1_means$lib_size, y2, tempdf)
+    temp <- sortedXyData(v2_xmap_v1$LibSize, y2, tempdf)
     asymp2 <- stats::NLSstRtAsymptote(temp)
     temp <- NULL
     df <- NULL
     
-    plot(v1_xmap_v2_means$lib_size, y1, type = "l", col = "red", xlab = "Library Size", 
+    plot(v1_xmap_v2$LibSize, y1, type = "l", col = "red", xlab = "Library Size", 
         ylab = "Cross Map Skill (rho)", ylim = c(0, 1), main = paste("Participant", 
             participant_id, sep = " "))
-    lines(v2_xmap_v1_means$lib_size, y2, col = "blue")
+    lines(v2_xmap_v1$LibSize, y2, col = "blue")
     # Add a dotted line to indicate the magnitude of the cross-correlation
     # between the variables
-    abline(h = abs(cor(ts[1], ts[2])), lty = 2)
+    abline(h = abs(cor(participant_data[var1], participant_data[var2])), lty = 2)
     abline(h = asymp1, lty = 3, col = "red")
     abline(h = asymp2, lty = 3, col = "blue")
     legend(x = "topleft", legend = c(paste(var2, "drives", var1, sep = " "), 
@@ -177,27 +224,34 @@ run_ccm <- function(participant_id, ts, theE, var1, var2) {
     # Calculate the RoC for each assymptote Calculate Average Rate of
     # Change for Asymp 1
     # avgRoC <- round((head(y1,1) - tail(y1, 1)) /
-    # (head(v1_xmap_v2_means$lib_size,1) - tail(v1_xmap_v2_means$lib_size,
-    # 1)) * 100, 8)
+    # (head(v1_xmap_v2$LibSize,1) - tail(v1_xmap_v2$LibSize,1)) * 100, 8)
     avgRoC1 <- tail(y1, 1) - head(y1, 1)
     
     # Calculate Average Rate of Change for Asymp 2 avgRoC <-
-    # round((head(y2,1) - tail(y2, 1)) / (head(v2_xmap_v1_means$lib_size,1)
-    # - tail(v2_xmap_v1_means$lib_size, 1)) * 100, 8)
+    # round((head(y2,1) - tail(y2, 1)) / (head(v2_xmap_v1$LibSize,1)
+    # - tail(v2_xmap_v1$LibSize, 1)) * 100, 8)
     avgRoC2 <- tail(y2, 1) - head(y2, 1)
     
     # Calculate the absolute difference between participant's correlation
     # and largest asymptote
-    corvalue <- abs(cor(ts[1], ts[2]))
+    corvalue <- abs(cor(participant_data[var1], participant_data[var2]))
+
     asymp <- max(asymp1, asymp2)
     cordifference <- asymp - corvalue[, 1]
     
-    values <- list(participant = participant_id, asympdifference = asympdifference, 
-        RoC1 = avgRoC1 * 100, RoC2 = avgRoC2 * 100, asymp = asymp, asymp1 = asymp1, 
-        asymp2 = asymp2, cordifference = cordifference, cor = corvalue[, 
-            1])
+    values <- list(participant = participant_id, asympdifference = as.numeric(asympdifference), 
+                   RoC1 = as.numeric(avgRoC1 * 100), RoC2 = as.numeric(avgRoC2 * 100), 
+                   asymp = as.numeric(asymp), asymp1 = as.numeric(asymp1), asymp2 = as.numeric(asymp2), 
+                   cordifference = as.numeric(cordifference), cor = as.numeric(corvalue[, 1]))
     return(values)
 }
+```
+
+```{r}
+# Test Example
+# Step 3: Convergent Cross Mapping (CCM)
+ccm_values <- run_ccm(participant_id, participant_data, var1, var2, theE)
+ccm_values
 ```
 
 ***
@@ -297,22 +351,26 @@ do_the_analysis_parallel <- function(d, howmany, var1, var2, fillgaps = TRUE, la
                 return()
             }
             
+            # add (a vector of successive increasing integers as) the time vector as first col, which is required for rEDM
+            participant_data <- cbind(1:nrow(participant_data), participant_data)
+            colnames(participant_data)[1] = "Time"
+            
             # Configure plots in a row for each thread
-            pdf(sprintf("images/%04d_participant_%03d.pdf", seed, id), 
+            pdf(sprintf("images/%s_participant_%s.pdf", seed, id), 
                 width = 10, height = 2)
             par(mfrow = c(1, 5))  # widths=c(2,2,2), heights=c(1,1,1))
             
             # Step 1
-            theE <- embedding_dimension(id, participant_data, maxE = 15)
-            if (is.na(theE)) {
-                # message(paste('Skipping participant',i,'due to invalid E'))
-                # skip_this_participant <- FALSE
+            theE <- embedding_dimension(id, participant_data, var1, var2, maxE = 15)
+            if (anyNA(theE)) {
+                message(paste('Skipping participant',i,'due to invalid E'))
+                skip_this_participant <- TRUE
                 theE <- c(1, 1)
                 # dev.off() return()
             }
             
             # Step 2
-            theta <- test_for_nonlinearity(id, participant_data, theE)
+            theta <- test_for_nonlinearity(id, participant_data, var1, var2, theE)
             if (length(theta) == 0) 
                 theta <- c(0, 0)
             # if((theta < 0.8) | (theta > 6)) { 
@@ -320,12 +378,12 @@ do_the_analysis_parallel <- function(d, howmany, var1, var2, fillgaps = TRUE, la
             # skip_this_participant <- TRUE dev.off() return() }
             
             # Step 3
-            values <- run_ccm(id, participant_data, theE, var1, var2)
+            values <- run_ccm(id, participant_data, var1, var2, theE)
             tmp <- which.max(c(values$asymp1, values$asymp2))
             
             if (c(values$RoC1, values$RoC2)[tmp] < 0) {
                 message(paste("Skipping participant", id, "strongest CCM line is not converging."))
-                skip_this_participant <- FALSE
+                skip_this_participant <- TRUE
             }
             
             # store all the values used for final plot
@@ -377,6 +435,9 @@ plot_summary <- function(results, var1, var2) {
         df <- results
         df$ignore <- as.logical(df$ignore)
     }
+  
+    df$cordifference = as.numeric(df$cordifference)
+    df$asympdifference = as.numeric(df$asympdifference)
     
     df$ignore[df$cordifference < 0] <- TRUE
     
@@ -408,6 +469,10 @@ plot_summary <- function(results, var1, var2) {
         panel.grid.minor = element_blank(), legend.title = element_blank()) + 
         geom_vline(xintercept = c(the_mean), linetype = "dotted") + xlim(-0.9, 
         0.9) + ylim(-0.9, 0.9))
+    
+    df$asymp1 = as.numeric(df$asymp1)
+    df$asymp2 = as.numeric(df$asymp2)
+    df$cor = as.numeric(df$cor)
     
     df.plot <- melt(df[, c("asymp1", "asymp2", "cor")], id.vars = NULL)
     df.plot$variable <- as.factor(df.plot$variable)
